@@ -33,6 +33,8 @@ const (
 	restartCommand               = "shutdown.exe -f -r -t 0 -c \"packer restart\""
 	testRestartCommand           = "shutdown.exe -f -r -t 60 -c \"packer restart test\""
 	abortTestRestartCommand      = "shutdown.exe -a"
+	shutdownInProgressExitStatus = 1115 // ERROR_SHUTDOWN_IN_PROGRESS
+	shutdownScheduledExitStatus  = 1190 // ERROR_SHUTDOWN_IS_SCHEDULED
 	retryableDelay               = 5 * time.Second
 	uploadTimeout                = 5 * time.Minute
 )
@@ -251,15 +253,26 @@ func (p *Provisioner) restart(ctx context.Context, ui packer.Ui, comm packer.Com
 		}
 
 		ui.Say("Waiting for machine to become available...")
+		shutdownReported := false
 		err = p.retryable(ctx, func(ctx context.Context) error {
 			// wait for the machine to reboot.
 			cmd := &packer.RemoteCmd{Command: testRestartCommand}
-			err := cmd.RunWithUi(ctx, comm, ui)
+			cmdUi := NewCapturedUi(ui)
+			err := cmd.RunWithUi(ctx, comm, cmdUi)
 			if err != nil {
 				return err
 			}
 			exitStatus := cmd.ExitStatus()
 			if exitStatus != 0 {
+				// shutdown.exe fails with these while the restart is still in progress.
+				if exitStatus == shutdownInProgressExitStatus || exitStatus == shutdownScheduledExitStatus {
+					if !shutdownReported {
+						ui.Say("Waiting for the shutdown to finish...")
+						shutdownReported = true
+					}
+				} else {
+					cmdUi.Replay()
+				}
 				return fmt.Errorf("Machine not yet available (exit status %d)", exitStatus)
 			}
 			cmd = &packer.RemoteCmd{Command: abortTestRestartCommand}
